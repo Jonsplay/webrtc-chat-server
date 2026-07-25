@@ -1,119 +1,70 @@
-const express = require('express');
-const http = require('http');
-const { Server } = require('socket.io');
+const express = require("express");
+const http = require("http");
+const { Server } = require("socket.io");
 
 const app = express();
 const server = http.createServer(app);
+
+// CORS Allow for all origins (Netlify etc.)
 const io = new Server(server, {
-  cors: { origin: "*" }
+  cors: {
+    origin: "*",
+    methods: ["GET", "POST"]
+  }
 });
 
-// Health check endpoint (Server को 24x7 एक्टिव रखने के लिए)
-app.get('/', (req, res) => {
-  res.send('Node.js WebRTC & Chat Server is Running!');
-});
+let users = {};
 
-// 10 यूज़र्स का फ़िक्स डेटाबेस (1001 से 1010)
-const registeredUsers = {
-  "1001": { pass: "1234", name: "User 1" },
-  "1002": { pass: "1234", name: "User 2" },
-  "1003": { pass: "1234", name: "User 3" },
-  "1004": { pass: "1234", name: "User 4" },
-  "1005": { pass: "1234", name: "User 5" },
-  "1006": { pass: "1234", name: "User 6" },
-  "1007": { pass: "1234", name: "User 7" },
-  "1008": { pass: "1234", name: "User 8" },
-  "1009": { pass: "1234", name: "User 9" },
-  "1010": { pass: "1234", name: "User 10" }
-};
+io.on("connection", (socket) => {
+  console.log("⚡ User Connected:", socket.id);
 
-let activeSockets = {}; // extension -> socketId
-
-io.on('connection', (socket) => {
-  console.log('Client connected:', socket.id);
-
-  // 1. लॉगिन
-  socket.on('login', (data, callback) => {
-    const { ext, pass } = data;
-    if (registeredUsers[ext] && registeredUsers[ext].pass === pass) {
-      activeSockets[ext] = socket.id;
-      socket.extension = ext;
-      console.log(`Extension ${ext} logged in`);
-      callback({ success: true, name: registeredUsers[ext].name });
-      
-      // सभी को ऑनलाइन लिस्ट अपडेट भेजें
-      io.emit('online-users', Object.keys(activeSockets));
-    } else {
-      callback({ success: false, message: "Invalid Extension or Password" });
-    }
+  socket.on("register_user", (userId) => {
+    users[userId] = socket.id;
+    console.log(`👤 Registered User: ${userId} -> ${socket.id}`);
   });
 
-  // 2. 💬 Text Chat Message भेजना
-  socket.on('send-message', (data) => {
-    const targetSocket = activeSockets[data.targetExt];
-    const messageData = {
-      fromExt: socket.extension,
-      message: data.message,
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    };
-
-    // प्राप्त करने वाले को मैसेज भेजें
-    if (targetSocket) {
-      io.to(targetSocket).emit('receive-message', messageData);
-    }
-  });
-
-  // 3. 📞 WebRTC Signaling (Calls)
-  socket.on('make-call', (data) => {
-    const calleeSocket = activeSockets[data.targetExt];
-    if (calleeSocket) {
-      io.to(calleeSocket).emit('incoming-call', {
-        fromExt: data.fromExt,
+  socket.on("call_user", (data) => {
+    const targetSocketId = users[data.receiverId];
+    if (targetSocketId) {
+      io.to(targetSocketId).emit("incoming_call", {
+        callerId: data.callerId,
         offer: data.offer
       });
-    } else {
-      socket.emit('call-failed', { message: "User Offline / Invalid Extension" });
     }
   });
 
-  socket.on('answer-call', (data) => {
-    const callerSocket = activeSockets[data.targetExt];
-    if (callerSocket) {
-      io.to(callerSocket).emit('call-answered', { answer: data.answer });
+  socket.on("webrtc_signal", (data) => {
+    const targetSocketId = users[data.targetId];
+    if (targetSocketId) {
+      io.to(targetSocketId).emit("webrtc_signal", data);
     }
   });
 
-  socket.on('reject-call', (data) => {
-    const callerSocket = activeSockets[data.targetExt];
-    if (callerSocket) {
-      io.to(callerSocket).emit('call-rejected');
+  socket.on("send_message", (data) => {
+    const targetSocketId = users[data.receiverId];
+    if (targetSocketId) {
+      io.to(targetSocketId).emit("receive_message", {
+        senderId: data.senderId,
+        message: data.message
+      });
     }
   });
 
-  socket.on('ice-candidate', (data) => {
-    const targetSocket = activeSockets[data.targetExt];
-    if (targetSocket) {
-      io.to(targetSocket).emit('ice-candidate', { candidate: data.candidate });
+  socket.on("disconnect", () => {
+    for (let userId in users) {
+      if (users[userId] === socket.id) {
+        delete users[userId];
+        break;
+      }
     }
   });
+});
 
-  socket.on('end-call', (data) => {
-    const targetSocket = activeSockets[data.targetExt];
-    if (targetSocket) {
-      io.to(targetSocket).emit('call-ended');
-    }
-  });
-
-  socket.on('disconnect', () => {
-    if (socket.extension) {
-      delete activeSockets[socket.extension];
-      console.log(`Extension ${socket.extension} disconnected`);
-      io.emit('online-users', Object.keys(activeSockets));
-    }
-  });
+app.get("/", (req, res) => {
+  res.send("SkyLine Server Running!");
 });
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
-  console.log(`🚀 Server running on port ${PORT}`);
+  console.log(`🚀 Server on port ${PORT}`);
 });
